@@ -1,0 +1,307 @@
+---
+title: "Analysis of an Alzheimer's Disease Biomarkers Dataset"
+author: "Kevin Baker"
+format: pdf
+execute:
+  echo: false
+  warning: false
+  message: false
+editor: visual
+---
+
+```{r}
+#| label: setup-and-models
+#| output: false
+
+library(tidyverse)
+library(NeuroDataSets)
+
+# Load the dataset
+data(AD_biomarkers_tbl_df)
+
+ad_clean <- AD_biomarkers_tbl_df |>
+  select(Class, male, Genotype, age, Ab_42, tau, p_tau) |>
+  mutate(
+    Class = as.factor(Class),
+    Sex = factor(male, levels = c(0, 1), labels = c("Female", "Male")),
+    Genotype = as.factor(Genotype),
+    age = round(1 / (1 - age), 1)
+  ) |>
+  select(Class, Sex, Genotype, age, Ab_42, tau, p_tau) |>
+  drop_na()
+
+# Two-way ANOVA
+ptau_anova <- aov(p_tau ~ Class * Sex, data = ad_clean)
+
+# One-way ANOVA across genotypes
+tau_anova <- aov(tau ~ Genotype, data = ad_clean)
+
+# Calculate total participants, impaired count, and proportion impaired per genotype
+geno_prop <- ad_clean |>
+  group_by(Genotype) |>
+  summarize(
+    total = n(),
+    impaired_count = sum(Class == "Impaired"),
+    prop_impaired = impaired_count / total,
+    .groups = "drop"
+  )
+
+geno_prop_filtered <- geno_prop |>
+  filter(total >= 10) |>
+  mutate(Genotype = relevel(factor(Genotype), ref = "E3E3"))
+
+# Poisson regression modeling the rate/proportion of Impaired cases
+poisson_prop_mod <- glm(
+  impaired_count ~ Genotype + offset(log(total)),
+  data = geno_prop_filtered,
+  family = "poisson"
+)
+```
+
+## Introduction
+
+Alzheimer's Disease is a pathology of the central nervous system, first described by Alois Alzheimer, a German neurologist, in 1907 (Stelzmann et al., 1995). It was characterized by long-term memory loss and short-term memory deficits, as well as confusion and erratic behavior. A number of explanations for this disease have been formulated in the following century, including the amyloid-beta, tau, and APOE hypotheses, although it should be noted that the APOE and amyloid-beta hypotheses are interrelated (Nasb et al., 2024).
+
+The R package NeuroDataSets contains an anonymous, open-source data set with Alzheimer’s Disease biomarkers including, amyloid-beta 42, tau, and phosphorylated tau, along with clinical status, APOE genotype, and sex data. This data is the result of work conducted by Craig-Shapiro and colleagues in 2011.
+
+Using these CSF biomarkers, along with genotype, clinical status, and sex information, data analysis was performed. This analysis was an attempt to assess some of the key findings in the Alzheimer's Disease literature. The relationship between age and clinical status as well as amyloid-beta 42 CSF concentration and clinical status was analyzed using a two-way T test. The relationship between CSF phosphorylated tau levels and clinical status was assessed using a two-way ANOVA. CSF tau levels were also analyzed across all combinations of APOE genotype using a one-way ANOVA. Finally, the proportion of impaired subjects with each APOE genotype was calculated and a Poisson regression was used to compare these proportions.
+
+## Methods
+
+The data set AD_biomarkers_tbl_df from the R package NeuroDataSets was used for this data analysis. The data set originates from Craig-Shapiro et al. (2011). First, the data was cleaned by selecting the columns of interest (Class, male, Genotype, age, Ab_42, tau, and p_tau). Then the male column was converted into a sex column, listing Male for 1 and Female for 0, using the factor() function. Age was presented in a transformed state in the original data set (Box-Cox transformation), so that column was transformed back to display the true age of the participants.
+
+333 individuals over the age of 60 were studied in the original paper (Craig-Shapiro et al., 2011). Participants did not have a previous diagnosis of cognitive impairment but were assessed using the clinical dementia rating scale to determine cognitive status for comparison. CSF was collected and analyzed for 193 biomarkers using methods described in that paper.
+
+The relationship between age and clinical status was analyzed using a student's t-test via t.test() function. The relationship between clinical status and amyloid-beta 42 levels was also analyzed using the t.test function. A two-way ANOVA was used to compare phosphorylated tau by clinical status for each sex. A one-way ANOVA was used to compare total tau levels across all combinations of APOE genotypes. Finally, a Poisson regression was used to compare the proportion of cognitively impaired subjects by APOE genotype. Rare genotypes (n \< 10) were excluded from this analysis to preserve statistical power. The ggplot2 package was used to create figures that visualized the relationships explored by these statistical tests.
+
+## Results
+
+As age was likely to be a predictor of cognitive impairment, a t-test was run to assess if the age distribution was significantly different in the impaired group versus the control group. It was found that the age of the cognitively impaired group was significantly higher (p \< 0.05; t(169.2) = 4.12). This is illustrated by Figure 1.
+
+```{r}
+#| label: fig-age-dist
+#| echo: false
+#| fig-cap: "Age distribution by clinical group."
+
+ggplot(ad_clean, aes(x = age, fill = Class)) + geom_histogram(binwidth = 3, color = "black", alpha = 0.7) + facet_wrap(~Class) + labs(x = "Age (Years)", y = "Number of Participants") + theme_classic()
+```
+
+Amyloid beta 42 levels were also compared across clinical groups (Figure 2). Again using a t-test, CSF amyloid beta 42 levels were found to be significantly higher in control participants (p \< 0.05; t(161.2) = -7.85) when compared to impaired participants. This is aligned with the literature and will be explored in the discussion.
+
+```{r}
+#| label: fig-Ab42-levels
+#| echo: false
+#| fig-cap: "Ab42 CSF levels by clinical group."
+
+ggplot(ad_clean, aes(x = Class, y = Ab_42, fill = Class)) +
+  geom_boxplot(alpha = 0.7, outlier.shape = NA) +
+  geom_jitter(width = 0.15, alpha = 0.5) +
+  labs(x = "Clinical Status",
+    y = "CSF Ab_42 (Normalized Units)"
+  ) +
+  theme_classic() +
+  theme(legend.position = "none")
+```
+
+A two-way ANOVA was run alongside a Tukey HSD test to assess if there were significant differences in CSF phosphorylated tau levels between impaired and control participants as well as between men and women. Levels were significantly lower in the control group for both men and women (p \< 0.05). While men had lower levels than women in both the control and impaired groups, the difference was not significant (Figure 3).
+
+```{r}
+#| label: fig-ptau-levels
+#| echo: false
+#| fig-cap: "Phosphorylated tau CSF levels by clinical group and sex."
+
+ggplot(ad_clean, aes(x = Class, y = p_tau, fill = Sex)) +
+  geom_boxplot(alpha = 0.8) +
+  labs(x = "Clinical Status", y = "CSF p-Tau (Normalized Units)", fill = "Sex") +
+  theme_classic()
+```
+
+A one-way ANOVA was used in order to compare total CSF tau levels across APOE genotypes and explore if there were any significant relationships. Interestingly, there were no significant differences between APOE genotypes when it came to CSF total tau levels (Figure 4).
+
+```{r}
+#| label: fig-APOE-taulevels
+#| echo: false
+#| fig-cap: "Total tau CSF levels by APOE genotype."
+
+ggplot(ad_clean, aes(x = Genotype, y = tau, fill = Genotype)) +
+  geom_boxplot(alpha = 0.7, outlier.shape = NA) +
+  geom_jitter(width = 0.15, alpha = 0.5) +
+  labs(x = "APOE Genotype", y = "CSF Total Tau (Normalized Units)") +
+  theme_classic() +
+  theme(legend.position = "none")
+```
+
+To understand the relationship between APOE genotype and cognitive impairment, a Poisson regression model was fit to the data. Because genotype is a categorical variable, the most common APOE genotype, E3E3, was set as the reference. E3E4 and E4E4 groups were found to have a significantly higher proportion of impaired participants when compared to the reference (p \< 0.05). E2E3 did not affect impairment levels significantly. Uncommon genotypes (n \< 10 in this data set) were excluded from the analysis. This is further discussed in the methods section. Unfiltered data was used to generate the plot in order to visualize impairment proportions for rare genotypes.
+
+```{r}
+#| label: fig-APOE-impairment
+#| echo: false
+#| fig-cap: "Proportion impaired by APOE genotype."
+
+ggplot(geno_prop, aes(x = Genotype, y = prop_impaired, fill = Genotype)) +
+  geom_col(color = "black", alpha = 0.8) +
+  ylim(0, 1) +
+  labs(
+    x = "APOE Genotype",
+    y = "Proportion Impaired"
+  ) +
+  theme_classic() +
+  theme(legend.position = "none")
+```
+
+## Discussion
+
+As expected, the group with cognitive impairment in this data set was older than those who were cognitively normal. Amyloid beta 42 levels as well as amyloid beta 42/40 ratios are often found to be predictors of cognitive impairment. In the literature, a lower 42/40 ratio usually indicates cognitive impairment (Giudici et al., 2020).
+
+The analysis of CSF phosphorylated tau also aligned with previous findings, with CSF phosphorylated tau levels being significantly lower in the cognitively normal group (Gonzalez-Ortiz et al., 2025). As the connection between APOE genotype and total tau levels somewhat unexplored, the finding that total tau levels did not vary between APOE genotypes was not surprising. Yet, some recent work has linked the APOE4 gene to increased tau expression (Dincer et al., 2022). While not significant, the E3/E4 and E4/E4 groups did have slightly higher CSF total tau levels.
+
+Lastly, the well-supported finding that the APOE4 gene is an AD risk factor (Pires & Rego, 2023) was corroborated by the analysis of cognitive impairment by genotype, with a far higher proportion of individuals with E3/E4 and E4/E4 genotypes displaying cognitive impairment.
+
+## Appendix
+
+### Code
+
+```{r}
+#| label: appendix-full-code
+#| echo: true
+#| eval: false
+
+library(tidyverse)
+library(NeuroDataSets)
+
+# Load the dataset
+data(AD_biomarkers_tbl_df)
+
+ad_clean <- AD_biomarkers_tbl_df |>
+  select(Class, male, Genotype, age, Ab_42, tau, p_tau) |>
+  mutate(
+    Class = as.factor(Class),
+    Sex = factor(male, levels = c(0, 1), labels = c("Female", "Male")),
+    Genotype = as.factor(Genotype),
+    age = round(1 / (1 - age), 1)
+  ) |>
+  select(Class, Sex, Genotype, age, Ab_42, tau, p_tau) |>
+  drop_na()
+
+# Age summary stats and t-test
+ad_clean |>
+  group_by(Class) |>
+  summarize(n = n(), mean_age = mean(age), sd_age = sd(age))
+
+age_class <- t.test(age ~ Class, data = ad_clean)
+
+# Figure 1
+ggplot(ad_clean, aes(x = age, fill = Class)) +
+  geom_histogram(binwidth = 3,
+                 color = "black",
+                 alpha = 0.7)
++ facet_wrap(~Class)
++ labs(title = "Age Distribution in Control vs. Impaired Groups",
+       x = "Age (Years)",
+       y = "Number of Participants") 
++ theme_classic()
+
+# Ab_42 summary stats and t-test
+ad_clean |>
+  group_by(Class) |>
+  summarize(n = n(), mean_ab42 = mean(Ab_42), sd_ab42 = sd(Ab_42))
+
+ab_42_t <- t.test(Ab_42 ~ Class, data = ad_clean)
+
+# Figure 2
+ggplot(ad_clean, aes(x = Class, y = Ab_42, fill = Class)) +
+  geom_boxplot(alpha = 0.7, outlier.shape = NA) +
+  geom_jitter(width = 0.15, alpha = 0.5) +
+  labs(
+    title = "CSF Ab_42 Levels by Clinical Status",
+    x = "Clinical Status",
+    y = "CSF Ab_42 (Normalized Units)"
+  ) +
+  theme_classic() +
+  theme(legend.position = "none")
+
+# Two-way ANOVA
+ptau_anova <- aov(p_tau ~ Class * Sex, data = ad_clean)
+summary(ptau_anova)
+TukeyHSD(ptau_anova)
+
+# Figure 3
+ggplot(ad_clean, aes(x = Class, y = p_tau, fill = Sex)) +
+  geom_boxplot(alpha = 0.8) +
+  labs(
+    title = "CSF p-Tau Levels by Clinical Status and Sex",
+    x = "Clinical Status",
+    y = "CSF p-Tau (Normalized Units)", fill = "Sex") +
+  theme_classic()
+
+# One-way ANOVA across genotypes
+tau_anova <- aov(tau ~ Genotype, data = ad_clean)
+summary(tau_anova)
+TukeyHSD(tau_anova)
+
+# Figure 4
+ggplot(ad_clean, aes(x = Genotype, y = tau, fill = Genotype)) +
+  geom_boxplot(alpha = 0.7, outlier.shape = NA) +
+  geom_jitter(width = 0.15, alpha = 0.5) +
+  labs(title = "CSF Total Tau Levels Across APOE Genotypes",
+       x = "APOE Genotype",
+       y = "CSF Total Tau (Normalized Units)") +
+  theme_classic() +
+  theme(legend.position = "none")
+
+# Calculate total participants, impaired count,
+# and proportion impaired per genotype
+geno_prop <- ad_clean |>
+  group_by(Genotype) |>
+  summarize(
+    total = n(),
+    impaired_count = sum(Class == "Impaired"),
+    prop_impaired = impaired_count / total
+  )
+
+print(geno_prop)
+
+geno_prop_filtered <- geno_prop |>
+  filter(total >= 10) |>
+  mutate(Genotype = relevel(factor(Genotype), ref = "E3E3"))
+
+# Poisson regression modeling the rate/proportion of Impaired cases
+poisson_prop_mod <- glm(
+  impaired_count ~ Genotype + offset(log(total)),
+  data = geno_prop_filtered,
+  family = "poisson"
+)
+summary(poisson_prop_mod)
+
+# Figure 5: Single bar per genotype showing Proportion Impaired
+ggplot(geno_prop, aes(x = Genotype, y = prop_impaired, fill = Genotype)) +
+  geom_col(color = "black", alpha = 0.8) +
+  ylim(0, 1) +
+  labs(
+    title = "Proportion of Cognitively Impaired Participants by APOE Genotype",
+    x = "APOE Genotype",
+    y = "Proportion Impaired"
+  ) +
+  theme_classic() +
+  theme(legend.position = "none")
+```
+
+## Bibliography
+
+Craig-Schapiro, R., Kuhn, M., Xiong, C., Pickering, E. H., Liu, J., Misko, T. P., Perrin, R. J., Bales, K. R., Soares, H., Fagan, A. M., & Holtzman, D. M. (2011). Multiplexed Immunoassay Panel Identifies Novel CSF Biomarkers for Alzheimer’s Disease Diagnosis and Prognosis. *PLoS ONE*, *6*(4), e18850. https://doi.org/10.1371/journal.pone.0018850
+
+Dincer, A., Chen, C. D., McKay, N. S., Koenig, L. N., McCullough, A., Flores, S., Keefe, S. J., Schultz, S. A., Feldman, R. L., Joseph-Mathurin, N., Hornbeck, R. C., Cruchaga, C., Schindler, S. E., Holtzman, D. M., Morris, J. C., Fagan, A. M., Benzinger, T. L., & Gordon, B. A. (2022). APOE ε4 genotype, amyloid-β, and sex interact to predict tau in regions of high APOE mRNA expression. *Science Translational Medicine*, *14*(671), eabl7646. https://doi.org/10.1126/scitranslmed.abl7646
+
+Giudici, K. V., de Souto Barreto, P., Guyonnet, S., Li, Y., Bateman, R. J., Vellas, B., & MAPT/DSA Group. (2020). Assessment of Plasma Amyloid-β42/40 and Cognitive Decline Among Community-Dwelling Older Adults. *JAMA Network Open*, *3*(12), e2028634. https://doi.org/10.1001/jamanetworkopen.2020.28634
+
+Gonzalez-Ortiz, F., Kirsebom, B.-E., Yakoub, Y., Gundersen, J. K., Pålhaugen, L., Waterloo, K., Selnes, P., Jarholm, J. A., Gísladóttir, B., Rongve, A., Skogseth, R. E., Bråthen, G., Aarsland, D., Turton, M., Harrison, P., Zetterberg, H., Villeneuve, S., Fladby, T., & Blennow, K. (2025). Associations Between Changes in Levels of Phosphorylated Tau and Severity of Cognitive Impairment in Early Alzheimer Disease. *Neurology*, *104*(11), e213676. https://doi.org/10.1212/WNL.0000000000213676
+
+Nasb, M., Tao, W., & Chen, N. (2024). Alzheimer’s Disease Puzzle: Delving into Pathogenesis Hypotheses. *Aging and Disease*, *15*(1), 43–73. https://doi.org/10.14336/AD.2023.0608
+
+Pires, M., & Rego, A. C. (2023). Apoe4 and Alzheimer’s Disease Pathogenesis—Mitochondrial Deregulation and Targeted Therapeutic Strategies. *International Journal of Molecular Sciences*, *24*(1), 778. https://doi.org/10.3390/ijms24010778
+
+R Core Team (2026). *R: A Language and Environment for Statistical Computing*. R Foundation for Statistical Computing, Vienna, Austria. [https://www.R-project.org/](https://www.r-project.org/)
+
+Rossi, R. C. (2026). *Lightbluetitan/neurodatasets* \[R\]. https://github.com/lightbluetitan/neurodatasets (Original work published 2025)
+
+Stelzmann, R. A., Norman Schnitzlein, H., & Reed Murtagh, F. (1995). An english translation of alzheimer’s 1907 paper, “über eine eigenartige erkankung der hirnrinde.” *Clinical Anatomy*, *8*(6), 429–431. https://doi.org/10.1002/ca.980080612
